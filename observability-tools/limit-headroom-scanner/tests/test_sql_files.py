@@ -64,5 +64,14 @@ class SqlFileTest(unittest.TestCase):
             self.assertIn(level, {"account", "region", "metastore", "workspace"}, lid)
 
 
+    def test_scans_apply_overrides(self):
+        # Both writers prefer a granted increase (per parent, then every parent) over the docs value
+        # and record where the limit came from.
+        for name in ("03_scan_uc.sql", "04_write_rest_usage.sql"):
+            text = open(os.path.join(SQL_DIR, name)).read()
+            self.assertIn("IDENTIFIER(v_prefix || '.limit_overrides')", text, name)
+            self.assertIn("coalesce(op.limit_value, oa.limit_value, l.limit_value)", text, name)
+            self.assertRegex(text, r"full_visibility, source, limit_source\)", name)
+
 if __name__ == "__main__":
     unittest.main()

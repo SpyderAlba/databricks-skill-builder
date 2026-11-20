@@ -12,7 +12,7 @@ reference table of limits from the public Databricks docs, and records usage ove
 
 | File | Purpose |
 |---|---|
-| `sql/01_tables.sql` | Creates `limits_reference`, `limit_changes`, `limit_usage`, and the `scan_context` / `latest_usage` views |
+| `sql/01_tables.sql` | Creates `limits_reference`, `limit_changes`, `limit_usage`, `limit_overrides`, and the `scan_context` / `latest_usage` views |
 | `sql/02_seed_limits_reference.sql` | Loads documented limits (AWS / Azure / GCP); logs value changes to `limit_changes` |
 | `sql/03_scan_uc.sql` | Counts Unity Catalog and Delta Sharing objects and writes usage vs limit to `limit_usage` |
 | `sql/04_write_rest_usage.sql` | Writes REST-collected usage to `limit_usage` (called by `scan_rest.py`) |
@@ -69,9 +69,8 @@ ORDER BY pct_used DESC NULLS LAST;
 
 - **Run as a metastore admin.** `information_schema` only returns objects the caller can see,
   so other identities undercount (flagged by `full_visibility = false`).
-- **Your account's limits may differ from the docs.** If a limit was raised for your account,
-  account admins can read the actual values from the
-  [Unity Catalog Resource Quotas API](https://docs.databricks.com/aws/en/data-governance/unity-catalog/resource-quotas).
+- **Your account's limits may differ from the docs.** Record granted increases in
+  `limit_overrides` (see [Keeping limit values current](#keeping-limit-values-current)).
 - **Limits marked `adjustable = true`** can be raised through your Databricks account team.
 - Databricks-managed catalogs (`system`, `hive_metastore`, `samples`, `__databricks_internal*`)
   are excluded from all counts. Foreign and Delta Sharing catalogs are counted.
@@ -112,10 +111,34 @@ noted here where they aren't:
   than 7 days older than a scanner's newest scan (a collector that keeps failing, or a workspace that
   stopped running the job) drop out of `latest_usage`.
 - **The trend chart** shows the 6 highest limits overall; the Area and Level filters don't apply to it.
-- **Limit values** come from the public docs. If your account team has raised a limit for you, the
-  dashboard will overstate % used for it.
+- **Limit values** come from the public docs unless you record a granted increase in
+  `limit_overrides`. Without one, a raised limit makes the dashboard overstate % used.
 
 Your account team can confirm any of these for your account.
+
+## Keeping limit values current
+
+The limit values are a copy of the public docs, made on the date in the dashboard's **Docs as of**
+column. Rerunning the job doesn't fetch new values. Two things change them:
+
+- **Databricks grants you more quota.** Add a row to `limit_overrides`. From the next job run on,
+  the scans use it instead of the docs value, and the dashboard's **Limit from** column says
+  *Granted increase*. The seed never changes this table, so overrides survive updates.
+
+  ```sql
+  INSERT INTO <catalog>.<schema>.limit_overrides
+    (limit_id, parent_name, limit_value, reason, granted_on, recorded_by)
+  VALUES ('uc_catalogs_per_metastore', NULL, 2000, 'Support ticket 12345', DATE'2026-11-01', current_user());
+  ```
+
+  `limit_id` is the id in `limits_reference`. Leave `parent_name` NULL when the increase covers
+  every parent; set it (written as in `limit_usage.parent_name`, for example `catalog.schema`) when
+  it covers only one. If a limit has more than one row, the newest `granted_on` wins. Account admins
+  can read actual Unity Catalog quotas from the
+  [Resource Quotas API](https://docs.databricks.com/aws/en/data-governance/unity-catalog/resource-quotas).
+- **Databricks changes a published limit.** Update to the latest version of this tool and run the
+  job. The seed loads the new values and logs each change to `limit_changes` (shown in the
+  dashboard's changes table).
 
 ## Limits listed but not measured
 

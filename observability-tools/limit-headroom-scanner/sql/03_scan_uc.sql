@@ -58,7 +58,7 @@ BEGIN
   -- Single INSERT: Delta commits all rows or none. A NULL or 0 limit for this cloud keeps the row
   -- with NULL pct_used.
   INSERT INTO IDENTIFIER(v_prefix || '.limit_usage')
-    (scan_ts, limit_id, cloud, parent_name, workspace_id, usage_count, limit_value, pct_used, scanned_by, full_visibility, source)
+    (scan_ts, limit_id, cloud, parent_name, workspace_id, usage_count, limit_value, pct_used, scanned_by, full_visibility, source, limit_source)
   WITH
     uc_catalogs AS (
       SELECT catalog_name FROM system.information_schema.catalogs
@@ -126,14 +126,24 @@ BEGIN
     SELECT limit_id,
            CASE v_cloud WHEN 'aws' THEN limit_aws WHEN 'azure' THEN limit_azure ELSE limit_gcp END AS limit_value
     FROM IDENTIFIER(v_prefix || '.limits_reference')
+  ),
+  -- Granted increases: one for this parent wins over one for every parent, which wins over the docs.
+  ov AS (
+    SELECT limit_id, parent_name, limit_value FROM IDENTIFIER(v_prefix || '.limit_overrides')
+    QUALIFY row_number() OVER (PARTITION BY limit_id, parent_name ORDER BY granted_on DESC NULLS LAST) = 1
   )
   SELECT v_ts,
          CASE WHEN l.limit_id IS NULL
               THEN raise_error('limit-tracking: no limits_reference row for ' || u.limit_id || '; nothing written')
               ELSE u.limit_id END,
-         v_cloud, u.parent_name, CAST(NULL AS STRING), u.usage_count, l.limit_value,
-         round(100.0 * try_divide(u.usage_count, l.limit_value), 2), current_user(), v_admin, 'information_schema'
+         v_cloud, u.parent_name, CAST(NULL AS STRING), u.usage_count,
+         coalesce(op.limit_value, oa.limit_value, l.limit_value),
+         round(100.0 * try_divide(u.usage_count, coalesce(op.limit_value, oa.limit_value, l.limit_value)), 2),
+         current_user(), v_admin, 'information_schema',
+         CASE WHEN coalesce(op.limit_value, oa.limit_value) IS NOT NULL THEN 'override' ELSE 'docs' END
   FROM ranked u
   LEFT JOIN lim l ON l.limit_id = u.limit_id
+  LEFT JOIN ov op ON op.limit_id = u.limit_id AND op.parent_name = u.parent_name
+  LEFT JOIN ov oa ON oa.limit_id = u.limit_id AND oa.parent_name IS NULL
   WHERE u.rn <= 100;
 END;

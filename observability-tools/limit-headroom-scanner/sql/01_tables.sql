@@ -48,8 +48,20 @@ BEGIN
     pct_used     DOUBLE,
     scanned_by   STRING    COMMENT 'Identity that ran the scan; counts only include objects it can see',
     full_visibility BOOLEAN COMMENT 'TRUE if scanned_by can see every object in scope (metastore owner for metastore/catalog/schema rows, workspace admin for workspace rows); FALSE means counts are lower bounds',
-    source       STRING    COMMENT 'Scanner that produced the row: information_schema | rest_api'
+    source       STRING    COMMENT 'Scanner that produced the row: information_schema | rest_api',
+    limit_source STRING    COMMENT 'Where limit_value came from: docs (limits_reference) | override (limit_overrides)'
   ) COMMENT 'Point-in-time usage vs limit. Per-parent limits keep the top 100 parents per scan.';
+
+  -- Quota increases Databricks granted this account. You maintain it; the seed never touches it.
+  -- Scans use an override instead of the documented value from the next run on.
+  CREATE TABLE IF NOT EXISTS IDENTIFIER(v_prefix || '.limit_overrides') (
+    limit_id     STRING  NOT NULL COMMENT 'limits_reference.limit_id the increase applies to',
+    parent_name  STRING  COMMENT 'One parent it applies to, written as in limit_usage.parent_name (e.g. catalog.schema); NULL = every parent',
+    limit_value  BIGINT  NOT NULL COMMENT 'The quota Databricks granted',
+    reason       STRING  COMMENT 'Where it came from, e.g. a support ticket or account team confirmation',
+    granted_on   DATE    COMMENT 'When it took effect; the newest wins if a limit has more than one row',
+    recorded_by  STRING  COMMENT 'Who recorded it'
+  ) COMMENT 'Granted quota increases. Scans prefer these over the documented limits in limits_reference.';
 
   -- Upgrade tables created by earlier versions (runs on every job run; a bundle deploy alone runs
   -- no SQL). Add missing columns with the same comments a fresh install has; INSERTs name their
@@ -59,7 +71,8 @@ BEGIN
       ('limits_reference', 'level', 'STRING', 'Level the limit is enforced at: account | region | metastore | workspace'),
       ('limit_usage', 'workspace_id',    'STRING',  'Workspace the row was scanned from (workspace-scoped REST rows); NULL otherwise'),
       ('limit_usage', 'full_visibility', 'BOOLEAN', 'TRUE if scanned_by can see every object in scope (metastore owner for metastore/catalog/schema rows, workspace admin for workspace rows); FALSE means counts are lower bounds'),
-      ('limit_usage', 'source',          'STRING',  'Scanner that produced the row: information_schema | rest_api')
+      ('limit_usage', 'source',          'STRING',  'Scanner that produced the row: information_schema | rest_api'),
+      ('limit_usage', 'limit_source',    'STRING',  'Where limit_value came from: docs (limits_reference) | override (limit_overrides)')
     AS t(tbl, col, typ, cmt)
   DO
     BEGIN
@@ -106,7 +119,8 @@ BEGIN
   -- newest scan drop out, so a skipped collector or a workspace that stopped scanning ages out.
   -- Explicit columns, so upgraded tables (which may keep legacy columns) expose the same shape.
   SET v_sql = 'CREATE OR REPLACE VIEW ' || v_prefix || '.latest_usage AS SELECT scan_ts, limit_id, cloud, '
-    || 'parent_name, workspace_id, usage_count, limit_value, pct_used, scanned_by, full_visibility, source FROM '
+    || 'parent_name, workspace_id, usage_count, limit_value, pct_used, scanned_by, full_visibility, source, '
+    || 'coalesce(limit_source, \'docs\') AS limit_source FROM '
     || v_prefix || '.limit_usage QUALIFY scan_ts = max(scan_ts) OVER (PARTITION BY source, limit_id, workspace_id) '
     || 'AND scan_ts >= max(scan_ts) OVER (PARTITION BY source) - INTERVAL 7 DAYS';
   EXECUTE IMMEDIATE v_sql;
