@@ -3,15 +3,30 @@ usage AS (
   SELECT limit_id,
          max_by(coalesce(parent_name, 'workspace ' || workspace_id), coalesce(pct_used, -1)) AS top_parent,
          max_by(usage_count, coalesce(pct_used, -1)) AS usage_count,
+         max_by(limit_value, coalesce(pct_used, -1)) AS limit_value,
+         max_by(limit_source, coalesce(pct_used, -1)) AS limit_source,
          max(pct_used) AS pct_used,
          bool_and(full_visibility) AS full_visibility,
          max(scan_ts) AS scan_ts
   FROM latest_usage
   GROUP BY limit_id
+),
+ov AS (
+  SELECT limit_id, limit_value, reason FROM limit_overrides WHERE parent_name IS NULL
+  QUALIFY row_number() OVER (PARTITION BY limit_id ORDER BY granted_on DESC NULLS LAST) = 1
+),
+docs AS (
+  SELECT r.*, CASE ctx.cloud WHEN 'aws' THEN r.limit_aws WHEN 'azure' THEN r.limit_azure ELSE r.limit_gcp END AS docs_limit,
+         CASE ctx.cloud WHEN 'aws' THEN r.source_url_aws WHEN 'azure' THEN r.source_url_azure ELSE r.source_url_gcp END AS source_url
+  FROM limits_reference r CROSS JOIN ctx
 )
 SELECT r.limit_id, r.level, r.area, r.resource, r.scope,
        r.resource || ' per ' || r.scope AS limit_name,
-       CASE ctx.cloud WHEN 'aws' THEN r.limit_aws WHEN 'azure' THEN r.limit_azure ELSE r.limit_gcp END AS limit_value,
+       coalesce(u.limit_value, ov.limit_value, r.docs_limit) AS limit_value,
+       CASE WHEN coalesce(u.limit_source, CASE WHEN ov.limit_id IS NOT NULL THEN 'override' END) = 'override'
+            THEN 'Granted increase' || coalesce(': ' || ov.reason, '')
+            ELSE 'Public docs' END AS limit_from,
+       r.docs_limit, r.last_verified AS docs_as_of,
        u.usage_count, u.top_parent,
        round(u.pct_used / 100.0, 4) AS pct_used,
        CASE WHEN u.limit_id IS NULL THEN 'Not measured'
@@ -24,8 +39,8 @@ SELECT r.limit_id, r.level, r.area, r.resource, r.scope,
        CASE WHEN u.pct_used >= 90 THEN 1 ELSE 0 END AS is_critical,
        CASE WHEN r.adjustable THEN 'Yes: request via account team' ELSE 'No (fixed)' END AS raisable,
        CASE WHEN u.full_visibility THEN 'Complete' WHEN u.limit_id IS NULL THEN '' ELSE 'Lower bound' END AS count_quality,
-       r.measure_method, r.release_status, r.notes, u.scan_ts,
-       CASE ctx.cloud WHEN 'aws' THEN r.source_url_aws WHEN 'azure' THEN r.source_url_azure ELSE r.source_url_gcp END AS source_url
-FROM limits_reference r CROSS JOIN ctx
+       r.measure_method, r.release_status, r.notes, u.scan_ts, r.source_url
+FROM docs r
 LEFT JOIN usage u ON u.limit_id = r.limit_id
+LEFT JOIN ov ON ov.limit_id = r.limit_id
 ORDER BY u.pct_used DESC NULLS LAST, r.area, r.limit_id
