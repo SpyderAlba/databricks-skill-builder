@@ -1,6 +1,6 @@
 # Databricks Limits Headroom Scanner
 
-**Covers:** Unity Catalog limits (catalogs per metastore, schemas per catalog, tables per schema and metastore, columns per table, volumes, functions, connections, storage credentials, external locations, tags and tag assignments, privileges / grants), Delta Sharing (shares, recipients, providers, tables per share), registered models and model versions, model serving and AI Search endpoints and indexes, clean rooms, Databricks Apps, jobs, pipelines, SQL warehouses, secret scopes, IP access lists · quotas, headroom, soft vs hard (adjustable) limits, limit increase requests · system tables, `information_schema`, REST APIs · AWS, Azure, GCP · Declarative Automation Bundle, scheduled job, AI/BI dashboard
+**Covers:** Unity Catalog limits (catalogs per metastore, schemas per catalog, tables per schema and metastore, columns per table, volumes, functions, connections, storage credentials, external locations, tags and tag assignments, privileges / grants per object, ABAC policies per metastore, catalog, schema and table, principals per policy), Delta Sharing (shares, recipients, providers, tables per share), registered models and model versions, model serving and AI Search endpoints and indexes, clean rooms, Databricks Apps, jobs, pipelines, SQL warehouses, secret scopes, IP access lists · quotas, headroom, soft vs hard (adjustable) limits, limit increase requests · system tables, `information_schema`, REST APIs · AWS, Azure, GCP · Declarative Automation Bundle, scheduled job, AI/BI dashboard
 
 **Video:** coming soon
 
@@ -79,9 +79,10 @@ ORDER BY pct_used DESC NULLS LAST;
 - Databricks-managed catalogs (`system`, `hive_metastore`, `samples`, `__databricks_internal*`)
   are excluded from all counts. Foreign and Delta Sharing catalogs are counted.
 - Connection counts exclude system-managed (`MANAGED_*`) connection types.
-- If `information_schema.connections` returns an error, the scan skips the connections limit,
-  writes everything else, then fails the task so the job's failure email goes out. The dashboard
-  keeps the last good connections count until it is more than 7 days old.
+- If `information_schema.connections` or `information_schema.abac_policy_definitions` returns an
+  error, the scan skips the limits that view feeds, writes everything else, then fails the task so
+  the job's failure email goes out. The dashboard keeps the last good counts for skipped limits
+  until they are more than 7 days old.
 - Each SQL file is one SQL scripting block (`BEGIN … END`), so it needs a SQL warehouse or a
   compute version that supports SQL scripting. Catalog and schema names are backtick-quoted, so
   names with hyphens work.
@@ -109,6 +110,14 @@ noted here where they aren't:
 - **Catalog, table and volume counts** include foreign (federated) and Delta Sharing catalogs, and
   leave out Databricks-managed catalogs (`system`, `samples`, `__databricks_internal*`).
 - **Tables** count every row in `information_schema.tables`, including views.
+- **Privileges** count direct grants (one per grantee and privilege) from the
+  `information_schema.*_privileges` views. Grants inherited from a parent aren't counted against
+  the child. Parent objects are the metastore, catalogs and schemas. Every other securable
+  (tables, views, volumes, functions, shares, connections, external locations, credentials) counts
+  as a non-parent object.
+- **Policies** count ABAC policies in `information_schema.abac_policy_definitions`, per metastore
+  and per the catalog, schema or table each is defined on. **Principals per policy** counts the
+  larger of the TO and EXCEPT lists, since the limit applies to each.
 - **Serving endpoints** leave out Databricks-provided Foundation Model endpoints (`databricks-*`); the
   documented limit covers custom model and agent endpoints.
 - **All counts are taken from the workspace the job runs in.** A catalog bound only to other
@@ -150,16 +159,13 @@ column. Rerunning the job doesn't fetch new values. Two things change them:
 ## Limits listed but not measured
 
 The dashboard's **Limits tracked** count is every limit in `limits_reference`. **Limits measured**
-is the subset the scans count usage for. These five are tracked (limit value, whether it can be
+is the subset the scans count usage for. These two are tracked (limit value, whether it can be
 raised, docs link) but show as **Not measured**:
 
 | Limit | Why it isn't measured |
 |---|---|
 | Groups per account | Needs an account admin; the job runs at workspace level |
 | Users and service principals per account | Needs an account admin; the job runs at workspace level |
-| Privileges per parent object (metastore, catalog, schema) | Not counted yet; the `information_schema.*_privileges` views could support it |
-| Privileges per non-parent object (table, view, share) | Not counted yet; the `information_schema.*_privileges` views could support it |
-| Policies per metastore | Not counted yet; `information_schema.abac_policy_definitions` could support it |
 
 Sources: [AWS](https://docs.databricks.com/aws/en/resources/limits) ·
 [Azure](https://learn.microsoft.com/en-us/azure/databricks/resources/limits) ·
