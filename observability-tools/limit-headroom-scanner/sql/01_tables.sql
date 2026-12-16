@@ -105,11 +105,11 @@ BEGIN
 
   -- Shared by 03 and 04 so both scanners resolve cloud and metastore visibility the same way.
   -- current_user() is evaluated for whoever queries the view.
-  CREATE OR REPLACE VIEW IDENTIFIER(v_prefix || '.scan_context') AS
-  SELECT lower(cloud) AS cloud,
-         coalesce(current_user() = metastore_owner OR is_account_group_member(metastore_owner), false) AS metastore_admin
-  FROM system.information_schema.metastores
-  LIMIT 1;
+  -- Built as a string: a persistent view can't name its target through a session variable.
+  EXECUTE IMMEDIATE 'CREATE OR REPLACE VIEW ' || v_prefix || '.scan_context AS '
+    || 'SELECT lower(cloud) AS cloud, '
+    || 'coalesce(current_user() = metastore_owner OR is_account_group_member(metastore_owner), false) AS metastore_admin '
+    || 'FROM system.information_schema.metastores LIMIT 1';
 
   -- Latest scan from each scanner (information_schema and rest_api write separate scan_ts values).
   -- A view body must name its source literally, so build it from the escaped v_prefix.
