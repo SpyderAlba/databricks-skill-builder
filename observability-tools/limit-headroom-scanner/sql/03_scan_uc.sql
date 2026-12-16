@@ -8,6 +8,8 @@
 -- Runs as one SQL scripting block and only reads metadata until a single, atomic INSERT. Before
 -- scanning it fails if the metastore cloud is unrecognized or a scanned limit_id has no
 -- limits_reference row; the INSERT itself raise_error()s on a missing row as a backstop.
+-- If information_schema.connections errors (it can fail on its own while every other view works),
+-- the scan skips that one limit, writes the rest, then fails so the job's failure email fires.
 -- Parameters: :catalog, :schema.
 BEGIN
   DECLARE v_prefix STRING DEFAULT
@@ -36,6 +38,8 @@ BEGIN
   DECLARE v_cloud STRING;
   DECLARE v_admin BOOLEAN;
   DECLARE v_missing STRING;
+  DECLARE v_connections BIGINT;
+  DECLARE v_skipped STRING DEFAULT '';
 
   SET (v_cloud, v_admin) = (
     SELECT cloud, metastore_admin FROM IDENTIFIER(v_prefix || '.scan_context')
@@ -54,6 +58,18 @@ BEGIN
     SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT =
       'limit-tracking: no limits_reference row for: ' || v_missing || ' (run 02 first); nothing written';
   END IF;
+
+  BEGIN
+    DECLARE EXIT HANDLER FOR SQLEXCEPTION
+      BEGIN
+        GET DIAGNOSTICS CONDITION 1 v_skipped = MESSAGE_TEXT;
+        SET v_skipped = 'uc_connections_per_metastore (' || v_skipped || ')';
+      END;
+    SET v_connections = (
+      SELECT count(*) FROM system.information_schema.connections
+      WHERE coalesce(connection_type, '') NOT LIKE 'MANAGED%'
+    );
+  END;
 
   -- Single INSERT: Delta commits all rows or none. A NULL or 0 limit for this cloud keeps the row
   -- with NULL pct_used.
@@ -82,8 +98,7 @@ BEGIN
       SELECT 'uc_catalogs_per_metastore' AS limit_id, CAST(NULL AS STRING) AS parent_name, count(*) AS usage_count FROM uc_catalogs
       UNION ALL SELECT 'uc_tables_per_metastore', NULL, coalesce(sum(n), 0) FROM tables_per_schema
       UNION ALL SELECT 'uc_volumes_per_metastore', NULL, coalesce(sum(n), 0) FROM volumes_per_schema
-      UNION ALL SELECT 'uc_connections_per_metastore', NULL, count(*) FROM system.information_schema.connections
-                WHERE coalesce(connection_type, '') NOT LIKE 'MANAGED%'
+      UNION ALL SELECT 'uc_connections_per_metastore', NULL, v_connections WHERE v_connections IS NOT NULL
       UNION ALL SELECT 'uc_external_locations_per_metastore', NULL, count(*) FROM system.information_schema.external_locations
       UNION ALL SELECT 'uc_credentials_per_metastore', NULL, count(*) FROM system.information_schema.credentials
       UNION ALL SELECT 'sharing_providers_per_metastore', NULL, count(*) FROM system.information_schema.providers
@@ -117,10 +132,12 @@ BEGIN
   ranked AS (
     SELECT *, row_number() OVER (PARTITION BY limit_id ORDER BY usage_count DESC) AS rn FROM usage
     -- A per-parent limit with no parents left gets a 0 row, so latest_usage stops showing old rows.
+    -- A skipped limit gets no row, so its previous rows stay (until they age out of latest_usage).
     UNION ALL
     SELECT id, CAST(NULL AS STRING), 0, 1
     FROM (SELECT explode(v_scanned_ids) AS id) ids
     WHERE id NOT IN (SELECT limit_id FROM usage)
+      AND NOT (id = 'uc_connections_per_metastore' AND v_connections IS NULL)
   ),
   lim AS (
     SELECT limit_id,
@@ -146,4 +163,9 @@ BEGIN
   LEFT JOIN ov op ON op.limit_id = u.limit_id AND op.parent_name = u.parent_name
   LEFT JOIN ov oa ON oa.limit_id = u.limit_id AND oa.parent_name IS NULL
   WHERE u.rn <= 100;
+
+  IF v_skipped <> '' THEN
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT =
+      'limit-tracking: wrote the scan but skipped ' || v_skipped;
+  END IF;
 END;

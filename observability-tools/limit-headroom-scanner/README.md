@@ -79,6 +79,9 @@ ORDER BY pct_used DESC NULLS LAST;
 - Databricks-managed catalogs (`system`, `hive_metastore`, `samples`, `__databricks_internal*`)
   are excluded from all counts. Foreign and Delta Sharing catalogs are counted.
 - Connection counts exclude system-managed (`MANAGED_*`) connection types.
+- If `information_schema.connections` returns an error, the scan skips the connections limit,
+  writes everything else, then fails the task so the job's failure email goes out. The dashboard
+  keeps the last good connections count until it is more than 7 days old.
 - Each SQL file is one SQL scripting block (`BEGIN … END`), so it needs a SQL warehouse or a
   compute version that supports SQL scripting. Catalog and schema names are backtick-quoted, so
   names with hyphens work.
