@@ -42,7 +42,8 @@ class SqlFileTest(unittest.TestCase):
         seed = open(os.path.join(SQL_DIR, "02_seed_limits_reference.sql")).read()
         declared = re.search(r"v_scanned_ids ARRAY<STRING> DEFAULT array\((.*?)\);", scan, re.S).group(1)
         declared = set(re.findall(r"'([a-z_]+)'", declared))
-        emitted = set(re.findall(r"SELECT '([a-z_]+)'", scan))
+        # limit_ids all contain an underscore, unlike object labels such as 'metastore'
+        emitted = set(re.findall(r"SELECT '([a-z]+_[a-z_]+)'", scan))
         seeded = set(re.findall(r"^\s*\('([a-z_]+)',", seed, re.M))
         self.assertEqual(declared, emitted, "v_scanned_ids out of sync with the usage CTE")
         self.assertLessEqual(emitted, seeded, f"scan emits ids with no seed row: {emitted - seeded}")

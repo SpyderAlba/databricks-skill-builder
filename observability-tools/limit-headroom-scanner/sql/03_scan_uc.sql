@@ -32,7 +32,14 @@ BEGIN
       'uc_columns_per_table',
       'uc_tag_assignments_per_securable',
       'sharing_tables_per_share',
-      'uc_column_tag_assignments_per_table'
+      'uc_column_tag_assignments_per_table',
+      'uc_privileges_per_parent_object',
+      'uc_privileges_per_object',
+      'uc_policies_per_metastore',
+      'uc_policies_per_catalog',
+      'uc_policies_per_schema',
+      'uc_policies_per_table',
+      'uc_principals_per_policy'
   );
   DECLARE v_ts TIMESTAMP DEFAULT current_timestamp();
   DECLARE v_cloud STRING;
@@ -93,6 +100,11 @@ BEGIN
       WHERE volume_catalog IN (SELECT catalog_name FROM uc_catalogs)
       GROUP BY volume_catalog, volume_schema
     ),
+    -- ABAC policies outside Databricks-managed catalogs (metastore-level ones have no catalog).
+    policies AS (
+      SELECT * FROM system.information_schema.abac_policy_definitions
+      WHERE catalog_name IS NULL OR catalog_name IN (SELECT catalog_name FROM uc_catalogs)
+    ),
     usage AS (
       -- metastore-wide counts
       SELECT 'uc_catalogs_per_metastore' AS limit_id, CAST(NULL AS STRING) AS parent_name, count(*) AS usage_count FROM uc_catalogs
@@ -128,6 +140,44 @@ BEGIN
       UNION ALL SELECT 'uc_column_tag_assignments_per_table', catalog_name || '.' || schema_name || '.' || table_name, count(*) FROM system.information_schema.column_tags
                 WHERE catalog_name IN (SELECT catalog_name FROM uc_catalogs) AND schema_name <> 'information_schema'
                 GROUP BY catalog_name, schema_name, table_name
+      -- Privileges: direct grants only (inherited_from = 'NONE'); one row per grantee and privilege.
+      UNION ALL SELECT 'uc_privileges_per_parent_object', obj, count(*) FROM (
+                  SELECT 'metastore' AS obj FROM system.information_schema.metastore_privileges WHERE inherited_from = 'NONE'
+                  UNION ALL SELECT 'catalog ' || catalog_name FROM system.information_schema.catalog_privileges
+                    WHERE inherited_from = 'NONE' AND catalog_name IN (SELECT catalog_name FROM uc_catalogs)
+                  UNION ALL SELECT 'schema ' || catalog_name || '.' || schema_name FROM system.information_schema.schema_privileges
+                    WHERE inherited_from = 'NONE' AND schema_name <> 'information_schema'
+                      AND catalog_name IN (SELECT catalog_name FROM uc_catalogs)
+                ) p GROUP BY obj
+      UNION ALL SELECT 'uc_privileges_per_object', obj, count(*) FROM (
+                  SELECT 'table ' || table_catalog || '.' || table_schema || '.' || table_name AS obj FROM system.information_schema.table_privileges
+                    WHERE inherited_from = 'NONE' AND table_schema <> 'information_schema'
+                      AND table_catalog IN (SELECT catalog_name FROM uc_catalogs)
+                  UNION ALL SELECT 'volume ' || volume_catalog || '.' || volume_schema || '.' || volume_name FROM system.information_schema.volume_privileges
+                    WHERE inherited_from = 'NONE' AND volume_catalog IN (SELECT catalog_name FROM uc_catalogs)
+                  UNION ALL SELECT 'function ' || routine_catalog || '.' || routine_schema || '.' || routine_name FROM system.information_schema.routine_privileges
+                    WHERE inherited_from = 'NONE' AND routine_catalog IN (SELECT catalog_name FROM uc_catalogs)
+                  UNION ALL SELECT 'share ' || share_name FROM system.information_schema.share_recipient_privileges
+                  UNION ALL SELECT 'connection ' || connection_name FROM system.information_schema.connection_privileges
+                    WHERE inherited_from = 'NONE'
+                  UNION ALL SELECT 'external location ' || external_location_name FROM system.information_schema.external_location_privileges
+                    WHERE inherited_from = 'NONE'
+                  UNION ALL SELECT 'credential ' || credential_name FROM system.information_schema.credential_privileges
+                    WHERE inherited_from = 'NONE'
+                ) p GROUP BY obj
+      -- ABAC policies, by the securable each is defined on
+      UNION ALL SELECT 'uc_policies_per_metastore', NULL, count(*) FROM policies
+      UNION ALL SELECT 'uc_policies_per_catalog', catalog_name, count(*) FROM policies
+                WHERE on_securable_type = 'CATALOG' GROUP BY catalog_name
+      UNION ALL SELECT 'uc_policies_per_schema', catalog_name || '.' || schema_name, count(*) FROM policies
+                WHERE on_securable_type = 'SCHEMA' GROUP BY catalog_name, schema_name
+      UNION ALL SELECT 'uc_policies_per_table', catalog_name || '.' || schema_name || '.' || securable_name, count(*) FROM policies
+                WHERE on_securable_type = 'TABLE' GROUP BY catalog_name, schema_name, securable_name
+      -- The limit applies to the TO and EXCEPT clauses each, so the larger one is what counts.
+      UNION ALL SELECT 'uc_principals_per_policy',
+                  coalesce(nullif(concat_ws('.', catalog_name, schema_name, securable_name), ''), 'metastore') || ' ' || policy_name,
+                  greatest(coalesce(size(to_principals), 0), coalesce(size(except_principals), 0))
+                FROM policies
     ),
   ranked AS (
     SELECT *, row_number() OVER (PARTITION BY limit_id ORDER BY usage_count DESC) AS rn FROM usage
