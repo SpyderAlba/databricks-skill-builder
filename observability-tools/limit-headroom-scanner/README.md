@@ -33,8 +33,12 @@ databricks bundle run limit_tracking_scan -t prod
 This deploys the `limit-tracking-scan` job: setup → seed → the Unity Catalog and REST scans in
 parallel, daily at 06:00 UTC, one run at a time. Run it as a metastore admin who is also a
 workspace admin (for example, a service principal via `run_as` in `databricks.yml`) so
-`full_visibility` is TRUE. Tables from earlier versions are upgraded in place on the next job run
-(a `bundle deploy` alone doesn't run SQL). The dev target writes to `limit_tracking_dev`.
+`full_visibility` is TRUE. The dev target writes to `limit_tracking_dev`.
+
+**Upgrading:** run the job right after every `bundle deploy`, as in the second command above. A
+deploy alone runs no SQL, and the job's setup step adds the tables and columns a new dashboard
+version reads (such as `limit_overrides`). Until it runs, the updated dashboard shows
+table-or-column-not-found errors.
 
 The bundle also deploys the **Databricks limits headroom** dashboard: KPIs, the limits closest to
 their ceiling, a daily trend (since the first scan, up to 90 days), every tracked limit with a docs link, usage by parent object, and
@@ -136,8 +140,8 @@ column. Rerunning the job doesn't fetch new values. Two things change them:
   it covers only one. If a limit has more than one row, the newest `granted_on` wins. Account admins
   can read actual Unity Catalog quotas from the
   [Resource Quotas API](https://docs.databricks.com/aws/en/data-governance/unity-catalog/resource-quotas).
-- **Databricks changes a published limit.** Update to the latest version of this tool and run the
-  job. The seed loads the new values and logs each change to `limit_changes` (shown in the
+- **Databricks changes a published limit.** Update to the latest version of this tool, deploy, and
+  run the job. The seed loads the new values and logs each change to `limit_changes` (shown in the
   dashboard's changes table).
 
 ## Limits listed but not measured
